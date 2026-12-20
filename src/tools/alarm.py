@@ -37,6 +37,15 @@ def _parse_time_expression(time_expr: str) -> datetime:
     time_expr = time_expr.strip().lower()
     now = datetime.now()
 
+    # Handle combined durations before individual units to preserve both components.
+    hours_mins_match = re.search(
+        r"(\d+)\s*(?:hours?|hrs?)\s*(?:and\s*)?(\d+)\s*(?:minutes?|mins?)", time_expr
+    )
+    if hours_mins_match:
+        hours = int(hours_mins_match.group(1))
+        minutes = int(hours_mins_match.group(2))
+        return now + timedelta(hours=hours, minutes=minutes)
+
     # Handle "in X minutes" or "X minutes"
     minutes_match = re.search(r"(\d+)\s*(?:minutes?|mins?)", time_expr)
     if minutes_match:
@@ -48,15 +57,6 @@ def _parse_time_expression(time_expr: str) -> datetime:
     if hours_match:
         hours = int(hours_match.group(1))
         return now + timedelta(hours=hours)
-
-    # Handle "in X hours and Y minutes" or similar
-    hours_mins_match = re.search(
-        r"(\d+)\s*(?:hours?|hrs?)\s*(?:and\s*)?(\d+)\s*(?:minutes?|mins?)", time_expr
-    )
-    if hours_mins_match:
-        hours = int(hours_mins_match.group(1))
-        minutes = int(hours_mins_match.group(2))
-        return now + timedelta(hours=hours, minutes=minutes)
 
     # Handle absolute time like "7:00 AM" or "7:00"
     time_match = re.match(r"(\d{1,2}):(\d{2})\s*(am|pm)?", time_expr)

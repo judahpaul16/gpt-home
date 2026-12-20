@@ -1,10 +1,72 @@
-from datetime import datetime
+import sys
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 
 def _alarm(load_source):
     return load_source("alarm_iso", "tools/alarm.py")
+
+
+@pytest.fixture
+def fixed_alarm(load_source, monkeypatch):
+    monkeypatch.setitem(
+        sys.modules, "langchain_core.tools", SimpleNamespace(tool=lambda fn: fn)
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "common",
+        SimpleNamespace(show_tool_animation_sync=Mock()),
+    )
+    alarm = _alarm(load_source)
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls):
+            return cls(2026, 1, 2, 23, 45)
+
+    monkeypatch.setattr(alarm, "datetime", FixedDatetime)
+    return alarm, FixedDatetime.now()
+
+
+@pytest.mark.parametrize(
+    ("expression", "hours", "minutes"),
+    [
+        ("in 1 hour and 30 minutes", 1, 30),
+        ("2 hours 15 minutes", 2, 15),
+        ("  IN 1 HR AND 5 MINS  ", 1, 5),
+        ("2 hrs and 0 mins", 2, 0),
+        ("0 hours and 45 minutes", 0, 45),
+    ],
+)
+def test_parse_combined_duration(fixed_alarm, expression, hours, minutes):
+    alarm, now = fixed_alarm
+    assert alarm._parse_time_expression(expression) == now + timedelta(
+        hours=hours, minutes=minutes
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "set alarm in 1 hour and 30 minutes",
+        "remind me in 1 hour and 30 minutes to take a break",
+    ],
+)
+def test_combined_duration_schedules_full_delay(fixed_alarm, monkeypatch, command):
+    alarm, _ = fixed_alarm
+    timer = Mock()
+    timer_factory = Mock(return_value=timer)
+    monkeypatch.setattr(alarm, "Timer", timer_factory)
+
+    alarm.alarm_tool(command)
+
+    timer_factory.assert_called_once()
+    assert timer_factory.call_args.args[0] == 5400
+    assert callable(timer_factory.call_args.args[1])
+    timer.start.assert_called_once_with()
 
 
 def test_parse_in_minutes(load_source):
