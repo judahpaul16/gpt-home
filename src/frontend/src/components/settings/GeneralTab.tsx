@@ -23,12 +23,12 @@ const TTS_VOICES: Record<string, { value: string; label: string }[]> = {
         { value: "shimmer", label: "Shimmer" },
     ],
     google: [
-        { value: "en-US-Standard-A", label: "Standard A (Female)" },
-        { value: "en-US-Standard-B", label: "Standard B (Male)" },
-        { value: "en-US-Standard-C", label: "Standard C (Female)" },
-        { value: "en-US-Standard-D", label: "Standard D (Male)" },
-        { value: "en-US-Wavenet-A", label: "Wavenet A (Female)" },
-        { value: "en-US-Wavenet-B", label: "Wavenet B (Male)" },
+        { value: "Kore", label: "Kore" },
+        { value: "Puck", label: "Puck" },
+        { value: "Charon", label: "Charon" },
+        { value: "Aoede", label: "Aoede" },
+        { value: "Zephyr", label: "Zephyr" },
+        { value: "Fenrir", label: "Fenrir" },
     ],
 };
 
@@ -68,6 +68,11 @@ const GeneralTab: React.FC<GeneralTabProps> = ({
     speechTiming,
     onSpeechTimingChange,
 }) => {
+    const voiceOptions = TTS_VOICES[detectedProvider || ""] || TTS_VOICES.openai;
+    const selectedVoice = voiceOptions.some((voice) => voice.value === settings.ttsVoice)
+        ? settings.ttsVoice
+        : voiceOptions[0].value;
+
     return (
         <div className="space-y-6">
             {/* Voice */}
@@ -195,12 +200,13 @@ const GeneralTab: React.FC<GeneralTabProps> = ({
                     </div>
 
                     <div>
-                        <label className="text-sm font-medium text-slate-700 dark:text-slate-300 mb-2 block">
+                        <label htmlFor="tts-voice" className="text-sm font-medium text-slate-700 dark:text-slate-300 mb-2 block">
                             Voice
                         </label>
                         <div className="relative">
                             <select
-                                value={settings.ttsVoice || "alloy"}
+                                id="tts-voice"
+                                value={selectedVoice}
                                 onChange={(e) =>
                                     setSettings({
                                         ...settings,
@@ -210,18 +216,11 @@ const GeneralTab: React.FC<GeneralTabProps> = ({
                                 className="select-field"
                                 disabled={settings.ttsEngine !== "litellm"}
                             >
-                                {detectedProvider &&
-                                TTS_VOICES[detectedProvider]
-                                    ? TTS_VOICES[detectedProvider].map((v) => (
-                                          <option key={v.value} value={v.value}>
-                                              {v.label}
-                                          </option>
-                                      ))
-                                    : TTS_VOICES.openai.map((v) => (
-                                          <option key={v.value} value={v.value}>
-                                              {v.label}
-                                          </option>
-                                      ))}
+                                {voiceOptions.map((v) => (
+                                    <option key={v.value} value={v.value}>
+                                        {v.label}
+                                    </option>
+                                ))}
                             </select>
                             <Icons.ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                         </div>

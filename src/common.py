@@ -44,6 +44,7 @@ from dotenv import load_dotenv
 from phue import Bridge
 
 from src.audio_capture import MIC_PRIORITIES
+from src.gemini_tts import GEMINI_TTS_MODEL, synthesize_gemini_speech
 
 
 _softvol_configured = False
@@ -1549,7 +1550,7 @@ async def speak(text, stop_event=asyncio.Event(), word_callback=None):
         word_queue = asyncio.Queue() if word_callback else None
 
         def _speak_litellm():
-            """Use LiteLLM for TTS with provider auto-detection."""
+            """Use the speech service associated with the configured LiteLLM key."""
             try:
                 from litellm import speech
 
@@ -1566,24 +1567,32 @@ async def speak(text, stop_event=asyncio.Event(), word_callback=None):
                         else "alloy"
                     )
                 elif provider == "gemini":
-                    model = "gemini/gemini-2.5-flash-preview-tts"
-                    voice = (
-                        tts_voice if tts_voice.startswith("en-") else "en-US-Standard-A"
-                    )
+                    model = GEMINI_TTS_MODEL
+                    voice = tts_voice
                 else:
                     raise ValueError(f"No TTS support for provider: {provider}")
 
                 # Generate speech
                 logger.debug("Generating speech with %s, voice=%s", model, voice)
-                with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
-                    response = speech(model=model, voice=voice, input=text)
-                    response.stream_to_file(tmp.name)
+                if provider == "gemini":
+                    audio = synthesize_gemini_speech(text, voice, os.getenv("LITELLM_API_KEY", ""))
+                else:
+                    audio = None
+
+                suffix = ".wav" if audio is not None else ".mp3"
+                with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+                    if audio is None:
+                        response = speech(model=model, voice=voice, input=text)
+                        response.stream_to_file(tmp.name)
+                    else:
+                        tmp.write(audio)
+                        tmp.flush()
 
                     # Get audio duration for word timing
                     try:
-                        from mutagen.mp3 import MP3
+                        from mutagen import File
 
-                        audio_info = MP3(tmp.name)
+                        audio_info = File(tmp.name)
                         total_duration = audio_info.info.length
                     except Exception:
                         total_duration = len(words) * 0.4

@@ -98,6 +98,8 @@ docker compose down && docker compose up -d
 
 > **Tip:** You can also set the API key via the web interface at `gpt-home.local/settings`. See [LiteLLM docs](https://docs.litellm.ai/docs/providers) for all supported providers.
 
+With a Google API key and the LiteLLM speech engine selected, speech uses the native Gemini 3.8 Flash-Lite TTS API. Older Google Standard or Wavenet voice settings fall back to Kore; you can choose a different Gemini voice under General settings.
+
 3. ***Optional:*** To view the logs and verify the assistant is running:
 ```bash
 docker compose logs -f
