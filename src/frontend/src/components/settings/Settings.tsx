@@ -9,6 +9,7 @@ import { motion } from "framer-motion";
 import axios from "axios";
 import { Icons, Spinner } from "../Icons";
 import { cn } from "../../lib/utils";
+import { galleryImageUrl } from "../../lib/gallery";
 import AlertModal, { useAlert } from "../AlertModal";
 import ConfirmModal, { useConfirm } from "../ConfirmModal";
 import ImageViewer from "../ImageViewer";
@@ -1043,7 +1044,7 @@ const Settings: React.FC = () => {
             `Are you sure you want to delete "${filename}"?`,
             async () => {
                 try {
-                    await axios.delete(`/api/gallery/images/${filename}`);
+                    await axios.delete(galleryImageUrl(filename));
                     setGalleryImages((prev) =>
                         prev.filter((img) => img.name !== filename),
                     );
