@@ -1,22 +1,50 @@
 """
 Alarm and reminder tool for GPT Home.
 
-Provides functionality to set, delete, and snooze alarms and reminders.
-Uses the user's configured speech engine for reminder announcements.
+Sets, lists, cancels and snoozes one-time alarms and reminders. Every entry is kept with
+its time and text, so a cancellation can target one entry and name what it cancelled.
+Alarms play a sound and reminders are spoken with the configured speech engine; neither
+can be silent, and repeating schedules are not supported.
 """
 
 import logging
 import os
 import re
-
-logger = logging.getLogger("tools.alarm")
 import subprocess
+import threading
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from threading import Timer
 
 from langchain_core.tools import tool
 
-_alarms: dict[str, Timer] = {}
+logger = logging.getLogger("tools.alarm")
+
+
+@dataclass
+class _Entry:
+    id: str
+    kind: str  # "alarm", "reminder" or "snooze"
+    when: datetime
+    text: str
+    timer: Timer
+
+
+_alarms: dict[str, _Entry] = {}
+_lock = threading.Lock()
+
+_REPEATING = re.compile(
+    r"\b(every|each|daily|weekly|weekdays?|weekends?|repeat\w*|recurring|"
+    r"(?:mon|tues|wednes|thurs|fri|satur|sun)days?)\b"
+)
+_SILENT = re.compile(r"\b(silent(?:ly)?|no sound|without (?:a )?sound|quiet(?:ly)?|vibrat\w*|visual cue)\b")
+_CANCEL = re.compile(r"\b(cancel|delete|remove|clear|turn off|stop)\b")
+_LIST = re.compile(r"\b(list|show|what|which|any)\b.*\b(alarms?|reminders?)\b|\b(alarms?|reminders?)\b.*\bset\b\?")
+_FILLER = {
+    "cancel", "delete", "remove", "clear", "turn", "off", "stop", "the", "my", "a", "an",
+    "alarm", "alarms", "reminder", "reminders", "for", "at", "to", "please", "that", "this",
+    "one", "set", "old", "only", "it",
+}
 
 
 def _load_settings() -> dict:
@@ -34,10 +62,10 @@ def _parse_time_expression(time_expr: str) -> datetime:
     This avoids the bug where we parse to components and then reconstruct,
     which can cause timing issues with relative times like "in X minutes".
     """
-    time_expr = time_expr.strip().lower()
+    time_expr = re.sub(r"^\s*(?:in|at|for)\s+", "", time_expr.strip().lower())
     now = datetime.now()
 
-    # Handle combined durations before individual units to preserve both components.
+    # Combined durations first, so "1 hour and 30 minutes" keeps both parts.
     hours_mins_match = re.search(
         r"(\d+)\s*(?:hours?|hrs?)\s*(?:and\s*)?(\d+)\s*(?:minutes?|mins?)", time_expr
     )
@@ -46,39 +74,117 @@ def _parse_time_expression(time_expr: str) -> datetime:
         minutes = int(hours_mins_match.group(2))
         return now + timedelta(hours=hours, minutes=minutes)
 
-    # Handle "in X minutes" or "X minutes"
     minutes_match = re.search(r"(\d+)\s*(?:minutes?|mins?)", time_expr)
     if minutes_match:
-        minutes = int(minutes_match.group(1))
-        return now + timedelta(minutes=minutes)
+        return now + timedelta(minutes=int(minutes_match.group(1)))
 
-    # Handle "in X hours" or "X hours"
     hours_match = re.search(r"(\d+)\s*(?:hours?|hrs?)", time_expr)
     if hours_match:
-        hours = int(hours_match.group(1))
-        return now + timedelta(hours=hours)
+        return now + timedelta(hours=int(hours_match.group(1)))
 
-    # Handle absolute time like "7:00 AM" or "7:00"
-    time_match = re.match(r"(\d{1,2}):(\d{2})\s*(am|pm)?", time_expr)
-    if time_match:
-        hour = int(time_match.group(1))
-        minute = int(time_match.group(2))
-        meridiem = time_match.group(3)
-
-        if meridiem == "pm" and hour != 12:
-            hour += 12
-        elif meridiem == "am" and hour == 12:
-            hour = 0
-
-        target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-
-        # If the time has already passed today, schedule for tomorrow
-        if target <= now:
-            target += timedelta(days=1)
-
+    target = _parse_clock_time(time_expr, now)
+    if target is not None:
         return target
 
     raise ValueError(f"Could not parse time expression: {time_expr}")
+
+
+def _parse_clock_time(text: str, now: datetime) -> datetime | None:
+    """Next occurrence of a clock time: "7:00", "7:30 pm", "6 am", "6 a.m."."""
+    match = re.search(r"\b(\d{1,2}):(\d{2})\s*([ap])?\.?\s*m?\.?", text) or re.search(
+        r"\b(\d{1,2})()\s*([ap])\.?\s*m\b\.?", text
+    )
+    if not match:
+        return None
+    hour, minute = int(match.group(1)), int(match.group(2) or 0)
+    meridiem = match.group(3)
+    if hour > 23 or minute > 59 or (meridiem and not 1 <= hour <= 12):
+        return None
+    if meridiem == "p" and hour != 12:
+        hour += 12
+    elif meridiem == "a" and hour == 12:
+        hour = 0
+    target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if target <= now:
+        target += timedelta(days=1)
+    return target
+
+
+def _human_delay(delay: float) -> str:
+    """Delay rounded to the nearest minute, so 11:58 reads as 12 minutes."""
+    if delay < 60:
+        return f"{max(1, round(delay))} seconds"
+    minutes = round(delay / 60)
+    hours, minutes = divmod(minutes, 60)
+    parts = []
+    if hours:
+        parts.append(f"{hours} hour{'s' if hours != 1 else ''}")
+    if minutes or not hours:
+        parts.append(f"{minutes} minute{'s' if minutes != 1 else ''}")
+    return " and ".join(parts)
+
+
+def _describe(entry: _Entry) -> str:
+    at = entry.when.strftime("%I:%M %p").lstrip("0")
+    if entry.kind == "reminder":
+        return f"the {at} reminder to {entry.text}"
+    return f"the {at} {'snoozed alarm' if entry.kind == 'snooze' else 'alarm'}"
+
+
+def _list_entries() -> str:
+    with _lock:
+        entries = sorted(_alarms.values(), key=lambda e: e.when)
+    if not entries:
+        return "No alarms or reminders are set."
+    return "Set: " + "; ".join(_describe(e) for e in entries) + "."
+
+
+def _schedule(kind: str, when: datetime, text: str, action) -> _Entry:
+    entry_id = f"{kind}_{when.strftime('%Y%m%d%H%M%S')}_{id(action)}"
+
+    def fire():
+        with _lock:
+            _alarms.pop(entry_id, None)
+        action()
+
+    timer = Timer((when - datetime.now()).total_seconds(), fire)
+    timer.daemon = True
+    entry = _Entry(entry_id, kind, when, text, timer)
+    with _lock:
+        _alarms[entry_id] = entry
+    timer.start()
+    return entry
+
+
+def _cancel(command_lower: str) -> str:
+    """Cancel only what the command names; a bare cancel with several entries cancels nothing."""
+    with _lock:
+        entries = list(_alarms.values())
+    if not entries:
+        return "No alarms or reminders are set, so nothing was cancelled."
+
+    if re.search(r"\b(all|every|everything)\b", command_lower):
+        targets = entries
+    else:
+        clock = _parse_clock_time(command_lower, datetime.now())
+        words = {w for w in re.findall(r"[a-z]+", command_lower) if w not in _FILLER and len(w) > 2}
+        if clock is not None:
+            targets = [e for e in entries if (e.when.hour, e.when.minute) == (clock.hour, clock.minute)]
+        elif words:
+            targets = [e for e in entries if words & set(re.findall(r"[a-z]+", e.text))]
+        elif len(entries) == 1:
+            targets = entries
+        else:
+            return "Nothing was cancelled because more than one is set. " + _list_entries() + " Say which one to cancel."
+        if not targets:
+            return "Nothing matches that, so nothing was cancelled. " + _list_entries()
+
+    with _lock:
+        for e in targets:
+            e.timer.cancel()
+            _alarms.pop(e.id, None)
+    remaining = _list_entries()
+    return "Cancelled " + "; ".join(_describe(e) for e in targets) + ". " + remaining
 
 
 def _play_alarm():
@@ -153,170 +259,93 @@ def _speak_reminder(reminder_text: str):
 
 @tool
 def alarm_tool(command: str) -> str:
-    """Set, delete, or snooze alarms and reminders.
+    """Set, list, cancel or snooze one-time alarms and reminders.
+
+    Alarms play a sound and reminders are spoken aloud; there is no silent or visual-only
+    option, and repeating schedules (every day, every Tuesday) are not supported. When a
+    request needs either, tell the user it is not possible instead of setting something else.
+    Cancelling needs a target (a time like "6 am" or words from the reminder); list first
+    when unsure, and the reply names exactly what was cancelled.
 
     Args:
-        command: Alarm command like "set alarm for 7:00 AM", "wake me up in 30 minutes",
-                "remind me in 10 minutes to take a break", "delete alarm", "snooze for 5 minutes"
+        command: e.g. "set alarm for 7:00 AM", "wake me up in 30 minutes",
+                "remind me in 1 hour and 30 minutes to take a break", "list alarms",
+                "cancel the 6 am alarm", "cancel the laundry reminder", "snooze for 5 minutes"
 
     Returns:
-        Confirmation message about the alarm action
+        What was set, listed or cancelled, or why nothing changed
     """
-    # Trigger timer/alarm animation on display
+    command_lower = command.lower()
+    is_setting = re.match(r"\s*(set|create|schedule|wake|remind)\b", command_lower)
+
+    if not is_setting and _LIST.search(command_lower) and not _CANCEL.search(command_lower):
+        return _list_entries()
+    if not is_setting and _CANCEL.search(command_lower):
+        return _cancel(command_lower)
+
+    # Only the scheduling part, so reminder text like "check every door" is not a repeat.
+    schedule_part = command_lower.split(" to ", 1)[0]
+    if is_setting and _REPEATING.search(schedule_part):
+        return "Repeating alarms and reminders aren't supported, so nothing was set."
+    if is_setting and _SILENT.search(command_lower):
+        return "Alarms play a sound and reminders are spoken aloud. Silent ones aren't supported, so nothing was set."
+
+    # Show the countdown on the display
     try:
         from common import show_tool_animation_sync
 
-        # Extract duration if present for countdown display
         duration = 0
-        mins_match = re.search(r"(\d+)\s*(?:minutes?|mins?)", command.lower())
-        hrs_match = re.search(r"(\d+)\s*(?:hours?|hrs?)", command.lower())
+        mins_match = re.search(r"(\d+)\s*(?:minutes?|mins?)", command_lower)
+        hrs_match = re.search(r"(\d+)\s*(?:hours?|hrs?)", command_lower)
         if mins_match:
             duration += int(mins_match.group(1)) * 60
         if hrs_match:
             duration += int(hrs_match.group(1)) * 3600
-
-        is_reminder = "remind" in command.lower()
         show_tool_animation_sync(
             "timer",
-            {
-                "duration": duration if duration > 0 else 0,
-                "name": "Reminder" if is_reminder else "Alarm",
-            },
+            {"duration": duration, "name": "Reminder" if "remind" in command_lower else "Alarm"},
         )
     except Exception:
         pass
 
-    command_lower = command.lower()
-
-    # Handle setting alarms
     set_match = re.search(
         r"(?:set|create|schedule|wake\s+me\s+up)\s+(?:an?\s+)?(?:alarm)?\s*"
         r"(?:for|in|at)\s+(.+?)(?:\s+to\s+|$)",
         command_lower,
     )
     if set_match:
-        time_expr = set_match.group(1).strip()
         try:
-            alarm_time = _parse_time_expression(time_expr)
-            now = datetime.now()
-
-            delay = (alarm_time - now).total_seconds()
-
-            # Sanity check - delay should be positive
-            if delay <= 0:
-                return f"Cannot set alarm for a time in the past. Please specify a future time."
-
-            timer = Timer(delay, _play_alarm)
-            timer.start()
-
-            alarm_id = f"alarm_{alarm_time.strftime('%Y%m%d%H%M%S')}"
-            _alarms[alarm_id] = timer
-
-            formatted_time = alarm_time.strftime("%I:%M %p").lstrip("0")
-
-            # Calculate human-readable delay
-            if delay < 60:
-                delay_str = f"{int(delay)} seconds"
-            elif delay < 3600:
-                delay_str = f"{int(delay / 60)} minutes"
-            else:
-                hours = int(delay / 3600)
-                mins = int((delay % 3600) / 60)
-                delay_str = (
-                    f"{hours} hours and {mins} minutes" if mins else f"{hours} hours"
-                )
-
-            logger.info(
-                "Alarm set for %s (in %s, delay=%ds)", alarm_time, delay_str, delay
-            )
-            return f"Alarm set for {formatted_time} (in {delay_str})."
-
+            alarm_time = _parse_time_expression(set_match.group(1))
         except ValueError as e:
             return str(e)
+        delay = (alarm_time - datetime.now()).total_seconds()
+        if delay <= 0:
+            return "Cannot set an alarm for a time in the past. Please specify a future time."
+        _schedule("alarm", alarm_time, "", _play_alarm)
+        formatted = alarm_time.strftime("%I:%M %p").lstrip("0")
+        logger.info("Alarm set for %s (delay=%ds)", alarm_time, delay)
+        return f"Alarm set for {formatted} (in {_human_delay(delay)})."
 
-    # Handle reminders
-    remind_match = re.search(
-        r"remind\s+(?:me\s+)?(?:in\s+)?(.+?)\s+to\s+(.+)", command_lower
-    )
+    remind_match = re.search(r"remind\s+(?:me\s+)?(.+?)\s+to\s+(.+)", command_lower)
     if remind_match:
-        time_expr = remind_match.group(1).strip()
-        reminder_text = remind_match.group(2).strip()
-
+        reminder_text = remind_match.group(2).strip().rstrip(".")
         try:
-            reminder_time = _parse_time_expression(time_expr)
-            now = datetime.now()
-
-            delay = (reminder_time - now).total_seconds()
-
-            # Sanity check - delay should be positive and reasonable
-            if delay <= 0:
-                return f"Cannot set reminder for a time in the past. Please specify a future time."
-
-            if delay < 5:
-                # If delay is less than 5 seconds, something is wrong
-                return f"Reminder time is too soon ({delay:.1f}s). Please specify a longer time, like 'in 1 minute'."
-
-            # Create a closure to capture reminder_text
-            def make_reminder_callback(text):
-                def callback():
-                    _speak_reminder(text)
-
-                return callback
-
-            timer = Timer(delay, make_reminder_callback(reminder_text))
-            timer.start()
-
-            reminder_id = f"reminder_{reminder_time.strftime('%Y%m%d%H%M%S')}"
-            _alarms[reminder_id] = timer
-
-            # Calculate human-readable delay
-            if delay < 60:
-                delay_str = f"{int(delay)} seconds"
-            elif delay < 3600:
-                delay_str = f"{int(delay / 60)} minute{'s' if delay >= 120 else ''}"
-            else:
-                hours = int(delay / 3600)
-                mins = int((delay % 3600) / 60)
-                delay_str = f"{hours} hour{'s' if hours > 1 else ''}"
-                if mins:
-                    delay_str += f" and {mins} minute{'s' if mins > 1 else ''}"
-
-            logger.info(
-                "Reminder set for %s (in %s, delay=%ds): %s",
-                reminder_time,
-                delay_str,
-                delay,
-                reminder_text,
-            )
-            return f"I'll remind you to {reminder_text} in {delay_str}."
-
+            reminder_time = _parse_time_expression(remind_match.group(1))
         except ValueError as e:
             return str(e)
+        delay = (reminder_time - datetime.now()).total_seconds()
+        if delay <= 0:
+            return "Cannot set a reminder for a time in the past. Please specify a future time."
+        if delay < 5:
+            return f"Reminder time is too soon ({delay:.1f}s). Please specify a longer time, like 'in 1 minute'."
+        _schedule("reminder", reminder_time, reminder_text, lambda: _speak_reminder(reminder_text))
+        logger.info("Reminder set for %s (delay=%ds): %s", reminder_time, delay, reminder_text)
+        return f"I'll remind you aloud to {reminder_text} in {_human_delay(delay)}."
 
-    # Handle deleting/cancelling alarms
-    if any(word in command_lower for word in ["delete", "cancel", "remove"]):
-        if _alarms:
-            count = len(_alarms)
-            for alarm_id, timer in list(_alarms.items()):
-                timer.cancel()
-            _alarms.clear()
-            return f"Cancelled {count} alarm{'s' if count > 1 else ''}."
-        return "No alarms to cancel."
-
-    # Handle snoozing
     snooze_match = re.search(r"snooze.*?(\d+)", command_lower)
     if snooze_match:
         snooze_minutes = int(snooze_match.group(1))
-
-        delay = snooze_minutes * 60
-
-        timer = Timer(delay, _play_alarm)
-        timer.start()
-
-        snooze_time = datetime.now() + timedelta(minutes=snooze_minutes)
-        alarm_id = f"snooze_{snooze_time.strftime('%Y%m%d%H%M%S')}"
-        _alarms[alarm_id] = timer
-
+        _schedule("snooze", datetime.now() + timedelta(minutes=snooze_minutes), "", _play_alarm)
         logger.info("Alarm snoozed for %d minutes", snooze_minutes)
         return f"Alarm snoozed for {snooze_minutes} minutes."
 
