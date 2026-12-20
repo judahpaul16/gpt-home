@@ -1,6 +1,7 @@
 import re
 from datetime import datetime, timedelta
 from typing import Optional
+from urllib.parse import quote
 
 import aiohttp
 from common import logger
@@ -146,6 +147,21 @@ async def _get_city_from_ip() -> Optional[str]:
         logger.debug(f"Using DEFAULT_LOCATION from env: {default_location}")
         return default_location
 
+    ip2location_key = (get_env("IP2LOCATION_API_KEY") or "").strip()
+    ip2location_url = (
+        f"https://api.ip2location.io/?key={quote(ip2location_key, safe='')}"
+        if ip2location_key
+        else "https://api.ip2location.io/"
+    )
+
+    def _extract_ip2location_city(data: dict) -> Optional[str]:
+        if data.get("error"):
+            return None
+        city = data.get("city_name")
+        if not isinstance(city, str) or not city.strip() or city.strip() == "-":
+            return None
+        return city.strip()
+
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
         # Try multiple IP geolocation services
         services = [
@@ -153,6 +169,7 @@ async def _get_city_from_ip() -> Optional[str]:
             ("https://ipinfo.io/json", lambda d: d.get("city")),
             ("https://ip-api.com/json/", lambda d: d.get("city")),
             ("https://ipwho.is/", lambda d: d.get("city")),
+            (ip2location_url, _extract_ip2location_city),
         ]
 
         for url, extract_city in services:
