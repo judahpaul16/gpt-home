@@ -40,12 +40,14 @@ class KmsdrmDisplay(BaseDisplay):
         self._font_cache: Dict[Tuple[int, Optional[str]], Any] = {}
         self._initialized = False
         self._console = Console()
+        self._parked = False
 
     async def initialize(self) -> bool:
         logger.debug("Initializing KMSDRM display...")
 
         os.environ["SDL_VIDEODRIVER"] = "kmsdrm"
         os.environ["SDL_KMSDRM_REQUIRE_DRM_MASTER"] = "0"
+        os.environ["SDL_INPUT_LINUX_KEEP_KBD"] = "1"
         os.environ.setdefault("XDG_RUNTIME_DIR", "/tmp")
 
         try:
@@ -302,8 +304,42 @@ class KmsdrmDisplay(BaseDisplay):
         except Exception as e:
             logger.error("Failed to load image %s: %s", image_path, e)
 
+    def _park(self) -> None:
+        """Hand the screen to the kernel console while another one is active."""
+        logger.info("Another console is active; releasing the screen")
+        self._console.release()
+        try:
+            self._pygame.display.quit()
+        except Exception:
+            pass
+        self._screen = None
+        self._parked = True
+
+    def _unpark(self) -> bool:
+        try:
+            self._pygame.display.init()
+            self._screen = self._pygame.display.set_mode((0, 0), self._pygame.FULLSCREEN)
+            self._pygame.mouse.set_visible(False)
+        except Exception as e:
+            logger.warning("Could not take the screen back: %s", e)
+            return False
+        self._console.acquire()
+        self._parked = False
+        logger.info("Display console is active again; screen restored")
+        return True
+
     def show_sync(self) -> None:
-        if not self._screen or not self._back_buffer or not self._pygame:
+        if not self._pygame or not self._back_buffer:
+            return
+
+        if self._parked:
+            if not self._console.on_home() or not self._unpark():
+                return
+        elif not self._console.on_home():
+            self._park()
+            return
+
+        if not self._screen:
             return
 
         if not self._console.held:
@@ -359,6 +395,7 @@ def check_drm_support() -> dict:
     try:
         os.environ["SDL_VIDEODRIVER"] = "kmsdrm"
         os.environ["SDL_KMSDRM_REQUIRE_DRM_MASTER"] = "0"
+        os.environ["SDL_INPUT_LINUX_KEEP_KBD"] = "1"
 
         import pygame
 

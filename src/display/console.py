@@ -26,10 +26,17 @@ class Console:
     def __init__(self) -> None:
         self._fd: Optional[int] = None
         self._path: Optional[str] = None
+        self._home: Optional[str] = None
 
     @property
     def held(self) -> bool:
         return self._fd is not None
+
+    def on_home(self) -> bool:
+        """True while the console the display owns is the one on screen."""
+        if self._home is None:
+            return True
+        return self._active_path() == self._home
 
     def acquire(self) -> bool:
         if self._fd is not None:
@@ -55,6 +62,8 @@ class Console:
 
         self._fd = fd
         self._path = path
+        if self._home is None:
+            self._home = path
         logger.debug("%s switched to graphics mode", path)
         return True
 

@@ -61,6 +61,21 @@ def test_falls_back_to_tty1_when_the_active_console_is_unreadable(console_module
     assert c._path.endswith("tty1")
 
 
+def test_on_home_follows_the_console_switch(console_module, fake_tty, monkeypatch, tmp_path):
+    c = console_module.Console()
+    assert c.on_home()
+    c.acquire()
+    assert c.on_home()
+    (tmp_path / "active").write_text("tty2\n")
+    (fake_tty["dev"] / "tty2").write_text("")
+    assert not c.on_home()
+    c.release()
+    (tmp_path / "active").write_text("tty7\n")
+    assert c.on_home()
+    c.acquire()
+    assert c._path.endswith("tty7")
+
+
 def test_acquire_reports_failure_when_no_console_device_exists(console_module, fake_tty):
     (fake_tty["dev"] / "tty7").unlink()
     (fake_tty["dev"] / "tty1").unlink()
