@@ -2,12 +2,33 @@ import os
 from dataclasses import dataclass
 from typing import Optional
 
+DEFAULT_LOCAL_MODEL = "ollama_chat/llama3.2:3b"
+DEFAULT_OLLAMA_API_BASE = "http://127.0.0.1:11434"
+
+
+def is_local_model(model: Optional[str]) -> bool:
+    return bool(model) and model.split("/", 1)[0] in ("ollama", "ollama_chat")
+
+
+def ollama_api_base() -> str:
+    return os.getenv("OLLAMA_API_BASE") or DEFAULT_OLLAMA_API_BASE
+
+
+def usable_model(model: str) -> str:
+    if is_local_model(model) or os.getenv("LITELLM_API_KEY"):
+        return model
+    return DEFAULT_LOCAL_MODEL
+
+
+def default_model() -> str:
+    return os.getenv("MODEL") or (DEFAULT_LOCAL_MODEL if not os.getenv("LITELLM_API_KEY") else "gpt-4o-mini")
+
 
 @dataclass
 class AgentConfig:
     """Configuration for the GPT Home agent using Builder pattern."""
 
-    model: str = "gpt-4o-mini"
+    model: str = DEFAULT_LOCAL_MODEL
     temperature: float = 0.7
     max_tokens: int = 1024
     custom_instructions: str = ""
@@ -23,7 +44,7 @@ class AgentConfig:
         settings = load_settings()
         if settings:
             config_data = {
-                "model": os.getenv("MODEL") or settings.get("model", "gpt-4o-mini"),
+                "model": usable_model(os.getenv("MODEL") or settings.get("model") or default_model()),
                 "temperature": settings.get("temperature", 0.7),
                 "max_tokens": settings.get("max_tokens", 1024),
                 "custom_instructions": settings.get("custom_instructions", ""),

@@ -13,6 +13,40 @@ from langgraph.store.base import BaseStore
 from langgraph.store.postgres import AsyncPostgresStore
 from langmem import create_manage_memory_tool, create_search_memory_tool
 
+from langchain_core.messages import trim_messages
+
+from .config import is_local_model, ollama_api_base
+from .tool_select import select_tools
+
+LOCAL_HISTORY_MESSAGES = 6
+
+
+def _recent_messages(state) -> dict:
+    trimmed = trim_messages(
+        state["messages"],
+        strategy="last",
+        token_counter=len,
+        max_tokens=LOCAL_HISTORY_MESSAGES,
+        start_on="human",
+        include_system=True,
+    )
+    return {"llm_input_messages": trimmed}
+
+
+def make_chat_model(model: str, temperature: float = 0.7, max_tokens: int = 1024) -> ChatLiteLLM:
+    api_key = os.getenv("LITELLM_API_KEY")
+    local = is_local_model(model)
+    if not api_key and not local:
+        raise ValueError(
+            "LITELLM_API_KEY is not configured. Please add your API key in Settings > Integrations."
+        )
+    kwargs = {"model": model, "temperature": temperature, "max_tokens": max_tokens}
+    if local:
+        kwargs["api_base"] = ollama_api_base()
+    else:
+        kwargs["api_key"] = api_key
+    return ChatLiteLLM(**kwargs)
+
 # LangSmith tracing is configured via environment variables:
 # - LANGCHAIN_TRACING_V2=true
 # - LANGCHAIN_API_KEY=<your-api-key>
@@ -59,21 +93,9 @@ class GPTHomeAgent(BaseAgent):
             return
 
         # Get API key from LITELLM_API_KEY
-        api_key = os.getenv("LITELLM_API_KEY")
-
-        if not api_key:
-            raise ValueError(
-                "LITELLM_API_KEY is not configured. Please add your API key in Settings > Integrations."
-            )
-
         # ChatLiteLLM uses the model name to determine the provider
         # Supports 100+ providers: OpenAI, Anthropic, Google, Cohere, etc.
-        llm = ChatLiteLLM(
-            model=self.config.model,
-            temperature=self.config.temperature,
-            max_tokens=self.config.max_tokens,
-            api_key=api_key,
-        )
+        llm = make_chat_model(self.config.model, self.config.temperature, self.config.max_tokens)
 
         action_tools = get_all_tools()
 
@@ -86,15 +108,46 @@ class GPTHomeAgent(BaseAgent):
 
         all_tools = action_tools + memory_tools
 
-        self._agent = create_react_agent(
-            llm,
-            tools=all_tools,
+        self._llm = llm
+        self._all_tools = all_tools
+        self._local = is_local_model(self.config.model)
+        self._agents_by_tools = {}
+        self._agent = self._build_agent(all_tools)
+
+        self._initialized = True
+
+    def _build_agent(self, tools: list):
+        kwargs = {}
+        if getattr(self, "_local", False):
+            kwargs["pre_model_hook"] = _recent_messages
+        return create_react_agent(
+            self._llm,
+            tools=tools,
             prompt=self._build_system_prompt,
             checkpointer=self.checkpointer,
             store=self.store,
+            **kwargs,
         )
 
-        self._initialized = True
+    def _direct_tool(self, text: str):
+        if not self._local:
+            return None
+        picked = [t for t in select_tools(text, self._all_tools) if t.name not in ("manage_memory", "search_memory")]
+        return picked[0] if len(picked) == 1 else None
+
+    async def _run_direct(self, tool, text: str) -> str:
+        arg = next(iter(tool.args), "command")
+        result = await tool.ainvoke({arg: text})
+        return result if isinstance(result, str) else str(result)
+
+    def _agent_for(self, text: str):
+        if not self._local:
+            return self._agent
+        tools = select_tools(text, self._all_tools)
+        key = tuple(sorted(t.name for t in tools))
+        if key not in self._agents_by_tools:
+            self._agents_by_tools[key] = self._build_agent(tools)
+        return self._agents_by_tools[key]
 
     def _build_system_prompt(self, state: AgentState) -> list:
         """Build system prompt with memory context."""
@@ -175,7 +228,11 @@ Be concise but helpful in your responses as they will be spoken aloud."""
             "recursion_limit": 15,
         }
 
-        result = await self._agent.ainvoke(
+        direct = self._direct_tool(text)
+        if direct is not None:
+            return await self._run_direct(direct, text)
+
+        result = await self._agent_for(text).ainvoke(
             {
                 "messages": [
                     {
@@ -207,7 +264,7 @@ Be concise but helpful in your responses as they will be spoken aloud."""
             "recursion_limit": 15,
         }
 
-        async for event in self._agent.astream_events(
+        async for event in self._agent_for(text).astream_events(
             {"messages": [{"role": "user", "content": text}]},
             config=config,
             version="v2",

@@ -88,7 +88,7 @@ This guide will explain how to build your own. It's pretty straight forward. You
 curl -s https://raw.githubusercontent.com/judahpaul16/gpt-home/main/contrib/setup.sh | \
     bash -s -- --no-build
 ```
-2. ***Required:*** Set your API key. Copy the example config and add your key. GPT Home uses **LiteLLM** which supports 100+ providers (OpenAI, Anthropic, Google, Cohere, etc.):
+2. ***Optional:*** No API key is needed. Out of the box GPT Home runs Llama 3.2 3B on the device through the `ollama` service and uses free Google speech recognition and gTTS. To use a hosted model, add your key and set `MODEL`. GPT Home uses **LiteLLM** which supports 100+ providers (OpenAI, Anthropic, Google, Cohere, etc.):
 ```bash
 cd ~/gpt-home
 cp .env.example .env
@@ -236,7 +236,7 @@ Navigate to **System Options** > **Wireless LAN** and enter your SSID and passwo
 ---
 
 ## 🐳 Building the Docker Container
-***Note: GPT Home uses LiteLLM which supports 100+ LLM providers. Set your `LITELLM_API_KEY` in the `.env` file or via the web interface at `gpt-home.local/settings`. See the [LiteLLM docs](https://docs.litellm.ai/docs/providers) for supported providers.***
+***Note: GPT Home runs a local model with no key by default. For a hosted model, set your `LITELLM_API_KEY` in the `.env` file or via the web interface at `gpt-home.local/settings`. See the [LiteLLM docs](https://docs.litellm.ai/docs/providers) for supported providers.***
 
 ***Optional: Add these aliases to your .bashrc file for easier management.***
 ```bash

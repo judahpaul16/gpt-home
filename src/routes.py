@@ -39,6 +39,16 @@ _store = None
 _connection_pool = None
 
 
+def _store_index(embedding_model: str, embedding_dims: int, fields: Optional[list] = None) -> Optional[dict]:
+    if embedding_model.startswith("openai:") and not os.getenv("OPENAI_API_KEY"):
+        logger.info("No embedding key; memories are stored without semantic search")
+        return None
+    index = {"dims": embedding_dims, "embed": embedding_model}
+    if fields:
+        index["fields"] = fields
+    return index
+
+
 def _load_settings() -> dict:
     from src.common import load_settings
     return load_settings()
@@ -96,11 +106,7 @@ async def _initialize_persistence():
             store_cm = AsyncPostgresStore.from_conn_string(
                 database_url,
                 pool_config=PoolConfig(min_size=1, max_size=10),
-                index={
-                    "dims": embedding_dims,
-                    "embed": embedding_model,
-                    "fields": ["content", "summary", "$"],
-                },
+                index=_store_index(embedding_model, embedding_dims, ["content", "summary", "$"]),
             )
             _store = await store_cm.__aenter__()
             await _store.setup()
@@ -108,21 +114,11 @@ async def _initialize_persistence():
         except Exception as e:
             logger.warning(f"PostgreSQL unavailable, using in-memory storage: {e}")
             _checkpointer = MemorySaver()
-            _store = InMemoryStore(
-                index={
-                    "dims": embedding_dims,
-                    "embed": embedding_model,
-                }
-            )
+            _store = InMemoryStore(index=_store_index(embedding_model, embedding_dims))
     else:
         logger.info("No DATABASE_URL configured, using in-memory storage")
         _checkpointer = MemorySaver()
-        _store = InMemoryStore(
-            index={
-                "dims": embedding_dims,
-                "embed": embedding_model,
-            }
-        )
+        _store = InMemoryStore(index=_store_index(embedding_model, embedding_dims))
 
 
 async def _get_agent() -> GPTHomeAgent:
@@ -153,10 +149,10 @@ async def _get_memory_manager() -> MemoryManager:
         if _store is None:
             await _initialize_persistence()
 
-        settings = _load_settings()
-        model = settings.get("model", "gpt-4o-mini")
+        from src.agent.core import make_chat_model
 
-        _memory_manager = MemoryManager(store=_store, model=model)
+        config = AgentConfig.from_settings()
+        _memory_manager = MemoryManager(store=_store, model=make_chat_model(config.model, 0.0, config.max_tokens))
 
     return _memory_manager
 

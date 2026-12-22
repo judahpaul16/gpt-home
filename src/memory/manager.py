@@ -60,7 +60,7 @@ class MemoryManager:
     def __init__(
         self,
         store: BaseStore,
-        model: str = "gpt-4o-mini",
+        model: Any = "gpt-4o-mini",
         user_id: str = "default"
     ):
         self.store = store
