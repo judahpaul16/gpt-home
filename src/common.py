@@ -1342,6 +1342,8 @@ async def listen(state_task, stop_event):
 
     settings = load_settings()
     stt_engine = settings.get("sttEngine", "google")
+    if stt_engine == "litellm" and not litellm_stt_available():
+        stt_engine = "google"
     stt_language = settings.get("sttLanguage", "en")
     vad_threshold_db = settings.get("vadThresholdDb", -50.0)
 
@@ -1540,6 +1542,8 @@ async def speak(text, stop_event=asyncio.Event(), word_callback=None):
     """
     settings = load_settings()
     speech_engine = settings.get("ttsEngine", "gtts")
+    if speech_engine == "litellm" and not litellm_tts_available():
+        speech_engine = "gtts"
     tts_voice = settings.get("ttsVoice", "alloy")
     words = text.split()
 

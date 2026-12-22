@@ -21,6 +21,30 @@ services:
             timeout: 5s
             retries: 5
 
+    ollama:
+        image: docker.io/ollama/ollama:latest
+        restart: unless-stopped
+        network_mode: host
+        environment:
+            OLLAMA_HOST: 127.0.0.1:11434
+            OLLAMA_KEEP_ALIVE: "-1"
+            OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
+        volumes:
+            - ollama-models:/root/.ollama
+        entrypoint: ["/bin/sh", "-c"]
+        command:
+            - |
+              ollama serve &
+              until ollama list >/dev/null 2>&1; do sleep 1; done
+              ollama pull "$$OLLAMA_MODEL" && ollama run "$$OLLAMA_MODEL" "" >/dev/null 2>&1
+              wait
+        healthcheck:
+            test: ["CMD-SHELL", "ollama list | grep -q \"$${OLLAMA_MODEL%%:*}\""]
+            interval: 30s
+            timeout: 10s
+            retries: 120
+            start_period: 30s
+
     nginx:
         image: nginx:alpine
         restart: unless-stopped
@@ -148,6 +172,7 @@ services:
         privileged: true
 
 volumes:
+    ollama-models:
     postgres-data:
     frontend-dev-node-modules:
     backend-logs:

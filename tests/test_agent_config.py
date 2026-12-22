@@ -5,7 +5,7 @@ def _config_module(load_source):
 def test_defaults(load_source):
     AgentConfig = _config_module(load_source).AgentConfig
     c = AgentConfig()
-    assert c.model == "gpt-4o-mini"
+    assert c.model == "ollama_chat/llama3.2:3b"
     assert c.temperature == 0.7
     assert c.max_tokens == 1024
     assert c.custom_instructions == ""

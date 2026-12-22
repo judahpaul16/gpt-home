@@ -2211,7 +2211,14 @@ async def spotify_speaker_status():
     )
 
 
+_WEB_API_BACKOFF_S = 1800
+_web_api_blocked_until = 0.0
+
+
 async def _web_api_get_playback_status() -> Optional[Dict[str, Any]]:
+    global _web_api_blocked_until
+    if time.time() < _web_api_blocked_until:
+        return None
     sp = await get_spotify_user_client()
     if not sp:
         return None
@@ -2240,7 +2247,14 @@ async def _web_api_get_playback_status() -> Optional[Dict[str, Any]]:
             "track_id": item.get("uri", ""),
         }
     except Exception as e:
-        logger.debug(f"Web API playback status error: {e}")
+        if getattr(e, "http_status", None) in (401, 403, 429):
+            _web_api_blocked_until = time.time() + _WEB_API_BACKOFF_S
+            logger.warning(
+                "Spotify Web API refused playback status (%s); pausing those requests for %d minutes",
+                getattr(e, "http_status", None), _WEB_API_BACKOFF_S // 60,
+            )
+        else:
+            logger.debug(f"Web API playback status error: {e}")
         return None
 
 
