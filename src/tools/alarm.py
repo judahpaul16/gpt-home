@@ -276,7 +276,7 @@ def alarm_tool(command: str) -> str:
         What was set, listed or cancelled, or why nothing changed
     """
     command_lower = command.lower()
-    is_setting = re.match(r"\s*(set|create|schedule|wake|remind)\b", command_lower)
+    is_setting = re.match(r"\s*(set|create|schedule|start|wake|remind)\b", command_lower)
 
     if not is_setting and _LIST.search(command_lower) and not _CANCEL.search(command_lower):
         return _list_entries()
@@ -309,7 +309,7 @@ def alarm_tool(command: str) -> str:
         pass
 
     set_match = re.search(
-        r"(?:set|create|schedule|wake\s+me\s+up)\s+(?:an?\s+)?(?:alarm)?\s*"
+        r"(?:set|create|schedule|start|wake\s+me\s+up)\s+(?:an?\s+)?(?:alarm|timer|countdown)?\s*"
         r"(?:for|in|at)\s+(.+?)(?:\s+to\s+|$)",
         command_lower,
     )

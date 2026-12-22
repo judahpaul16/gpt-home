@@ -69,6 +69,26 @@ def test_combined_duration_schedules_full_delay(fixed_alarm, monkeypatch, comman
     timer.start.assert_called_once_with()
 
 
+@pytest.mark.parametrize(
+    ("command", "seconds"),
+    [
+        ("set a timer for 2 minutes", 120),
+        ("start a timer for 10 minutes", 600),
+        ("set a countdown for 1 hour", 3600),
+        ("set an alarm for 5 minutes", 300),
+    ],
+)
+def test_timer_phrasings_schedule(fixed_alarm, monkeypatch, command, seconds):
+    alarm, _ = fixed_alarm
+    timer_factory = Mock(return_value=Mock())
+    monkeypatch.setattr(alarm, "Timer", timer_factory)
+
+    reply = alarm.alarm_tool(command)
+
+    assert reply.startswith("Alarm set for"), reply
+    assert timer_factory.call_args.args[0] == seconds
+
+
 def test_parse_in_minutes(load_source):
     alarm = _alarm(load_source)
     before = datetime.now()
