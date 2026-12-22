@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
+import { galleryImageUrl } from "../lib/gallery";
 
 // ============================================================================
 // Types
@@ -595,9 +596,7 @@ export function useDeleteGalleryImage() {
 
     return useMutation({
         mutationFn: async (filename: string) => {
-            const response = await axios.delete(
-                `/api/gallery/images/${filename}`,
-            );
+            const response = await axios.delete(galleryImageUrl(filename));
             return response.data;
         },
         onSuccess: () => {
