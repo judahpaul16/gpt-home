@@ -11,6 +11,10 @@ permissions:
   contents: write
   packages: write
 
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: false
+
 jobs:
   check:
     runs-on: ubuntu-latest
