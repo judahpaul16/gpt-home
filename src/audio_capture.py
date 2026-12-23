@@ -90,6 +90,24 @@ _pyaudio_instance_lock = threading.Lock()
 PYAUDIO_AVAILABLE = _ALSA_DEVICES_AVAILABLE
 
 
+SLIP_MIN_RMS = 4000.0
+SLIP_RATIO = 8.0
+SLIP_CHUNKS = 10
+
+
+def is_byte_slipped(data: bytes) -> bool:
+    """True when 16-bit samples read one byte off look like noise but read aligned are quiet."""
+    if len(data) < 8:
+        return False
+    usable = len(data) - (len(data) % 2)
+    as_read = np.frombuffer(data[:usable], dtype=np.int16).astype(np.float64)
+    shifted_end = 1 + ((len(data) - 1) // 2) * 2
+    shifted = np.frombuffer(data[1:shifted_end], dtype=np.int16).astype(np.float64)
+    rms_read = float(np.sqrt(np.mean(as_read**2)))
+    rms_shifted = float(np.sqrt(np.mean(shifted**2)))
+    return rms_read >= SLIP_MIN_RMS and rms_shifted * SLIP_RATIO < rms_read
+
+
 def _get_pyaudio():
     """Lazily import and return pyaudio module."""
     global _pyaudio_module, PYAUDIO_AVAILABLE
@@ -563,6 +581,7 @@ class AudioCapture:
             first_connect = False
             last_frame_at = time.monotonic()
             stalled = False
+            slipped_chunks = 0
 
             while self._running:
                 try:
@@ -575,6 +594,13 @@ class AudioCapture:
 
                     data = self._stream.read(self.CHUNK, exception_on_overflow=False)
                     last_frame_at = time.monotonic()
+                    slipped_chunks = slipped_chunks + 1 if is_byte_slipped(data) else 0
+                    if slipped_chunks >= SLIP_CHUNKS:
+                        logger.warning(
+                            "Input samples are one byte out of line (noise at full scale), reconnecting to the device"
+                        )
+                        stalled = True
+                        break
                     self._raw_buffer.append(data)
                     lq = self._listen_queue
                     if lq is not None:

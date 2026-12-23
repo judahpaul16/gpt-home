@@ -1,7 +1,42 @@
 import numpy as np
 import pytest
 
-from src.audio_capture import AudioCapture
+from src.audio_capture import AudioCapture, is_byte_slipped
+
+
+def _room(n=1024, seed=1):
+    rng = np.random.default_rng(seed)
+    return np.clip(263 + rng.normal(0, 121, n), -32768, 32767).astype(np.int16).tobytes()
+
+
+def _sine(amplitude, n=1024):
+    t = np.arange(n)
+    return (amplitude * np.sin(2 * np.pi * 220 * t / 44100)).astype(np.int16).tobytes()
+
+
+def test_quiet_room_read_one_byte_off_is_slipped():
+    data = _room(1025)
+    slipped = data[1 : 1 + 2048]
+    as_read = np.frombuffer(slipped, dtype=np.int16).astype(np.float64)
+    assert 20 * np.log10(np.sqrt(np.mean(as_read**2)) / 32767) > -8
+    assert is_byte_slipped(slipped)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        _room(),
+        _sine(3000),
+        _sine(20000),
+        _sine(32000),
+        np.random.default_rng(2).integers(-32768, 32767, 1024, dtype=np.int16).tobytes(),
+        b"",
+        b"\x01\x02\x03",
+    ],
+    ids=["quiet-room", "speech-level", "loud", "near-clipping", "loud-noise", "empty", "short"],
+)
+def test_aligned_audio_is_not_slipped(data):
+    assert not is_byte_slipped(data)
 
 
 def _pcm(values):
