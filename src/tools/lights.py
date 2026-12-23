@@ -32,13 +32,56 @@ def _get_bridge():
     return bridge
 
 
+def _scenes(bridge) -> list:
+    """Scenes on the bridge as (scene_id, name, group_id), group "0" when the scene has no room."""
+    try:
+        raw = bridge.get_scene() or {}
+    except Exception:
+        return []
+    groups = {}
+    try:
+        groups = {gid: (g.get("name") or "") for gid, g in (bridge.get_group() or {}).items()}
+    except Exception:
+        pass
+    found = []
+    for scene_id, scene in raw.items():
+        if not isinstance(scene, dict) or not scene.get("name"):
+            continue
+        group_id = str(scene.get("group") or "0")
+        found.append((scene_id, scene["name"], group_id, groups.get(group_id, "")))
+    return found
+
+
+def _scene_command(bridge, command_lower: str):
+    if re.search(r"\b(list|what|which|show)\b.*\bscenes\b", command_lower):
+        names = sorted({name for _, name, _, _ in _scenes(bridge)}, key=str.lower)
+        if not names:
+            return "There are no scenes on the Hue Bridge."
+        return "Hue scenes: " + ", ".join(names) + "."
+
+    scenes = _scenes(bridge)
+    matches = [s for s in scenes if re.search(r"\b" + re.escape(s[1].lower()) + r"\b", command_lower)]
+    if not matches:
+        if "scene" in command_lower:
+            names = ", ".join(sorted({s[1] for s in scenes}, key=str.lower)) or "none"
+            return f"I couldn't find that scene. Hue scenes: {names}."
+        return None
+    longest = max(len(s[1]) for s in matches)
+    matches = [s for s in matches if len(s[1]) == longest]
+    in_room = [s for s in matches if s[3] and re.search(r"\b" + re.escape(s[3].lower()) + r"\b", command_lower)]
+    scene_id, name, group_id, room = (in_room or matches)[0]
+    bridge.activate_scene(group_id, scene_id)
+    return f"Setting the {name} scene" + (f" in the {room}." if room else ".")
+
+
 @tool
 def lights_tool(command: str) -> str:
-    """Control Philips Hue smart lights.
+    """Control Philips Hue smart lights and scenes.
 
     Args:
         command: Light command like "turn on lights", "turn off lights",
-                "dim lights to 50", "change lights to red", "set brightness to 80".
+                "dim lights to 50", "change lights to red", "set brightness to 80",
+                "set the Relax scene", "Energize scene in the kitchen", "list scenes".
                 A bare "lights" toggles all lights.
 
     Returns:
@@ -66,6 +109,10 @@ def lights_tool(command: str) -> str:
         return f"Philips Hue is not configured. Please visit http://{host_ip}/integrations to connect your Hue Bridge."
 
     command_lower = command.lower()
+
+    scene_reply = _scene_command(bridge, command_lower)
+    if scene_reply:
+        return scene_reply
 
     on_off_match = re.search(r"(turn|switch|put).*(on|off)", command_lower)
     if on_off_match:
