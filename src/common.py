@@ -1553,6 +1553,75 @@ async def speak(text, stop_event=asyncio.Event(), word_callback=None):
         # Queue for word progress updates from TTS thread
         word_queue = asyncio.Queue() if word_callback else None
 
+        def _play_file(path):
+            """Play an audio file with aplay in its own process and report word timing."""
+            try:
+                from mutagen import File
+
+                total_duration = File(path).info.length
+            except Exception:
+                total_duration = len(words) * 0.4
+
+            audio_device = os.environ.get("AUDIODEV") or "default"
+            wav_path = f"{path}.wav"
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-i", path,
+                    "-f", "wav", "-acodec", "pcm_s16le",
+                    "-ac", "2", "-ar", "48000", wav_path,
+                ],
+                capture_output=True,
+                timeout=30,
+            )
+            logger.debug("TTS playing %s on device %s", wav_path, audio_device)
+            audio_proc = subprocess.Popen(
+                ["aplay", "-D", audio_device, wav_path],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+
+            start_time = time.time()
+            word_idx = 0
+            word_duration = total_duration / len(words) if words else 0
+            timeout = total_duration + 15
+
+            while audio_proc.poll() is None:
+                elapsed = time.time() - start_time
+
+                if elapsed > timeout:
+                    logger.warning("TTS aplay timed out after %.1fs (expected %.1fs), killing", elapsed, total_duration)
+                    audio_proc.kill()
+                    audio_proc.wait()
+                    break
+
+                if word_queue and words:
+                    expected_word = int(elapsed / word_duration) if word_duration > 0 else 0
+                    while word_idx <= expected_word and word_idx < len(words):
+                        asyncio.run_coroutine_threadsafe(
+                            word_queue.put((word_idx, words[word_idx])), loop
+                        )
+                        word_idx += 1
+
+                time.sleep(0.025)
+
+            if word_queue and words:
+                while word_idx < len(words):
+                    asyncio.run_coroutine_threadsafe(
+                        word_queue.put((word_idx, words[word_idx])), loop
+                    )
+                    word_idx += 1
+
+            _, stderr = audio_proc.communicate(timeout=5)
+            if stderr:
+                stderr_text = stderr.decode("utf-8", errors="ignore").strip()
+                if stderr_text and audio_proc.returncode != 0:
+                    logger.warning("TTS audio stderr: %s", stderr_text)
+            for leftover in (path, wav_path):
+                try:
+                    os.unlink(leftover)
+                except OSError:
+                    pass
+
         def _speak_litellm():
             """Use the speech service associated with the configured LiteLLM key."""
             try:
@@ -1592,79 +1661,7 @@ async def speak(text, stop_event=asyncio.Event(), word_callback=None):
                         tmp.write(audio)
                         tmp.flush()
 
-                    # Get audio duration for word timing
-                    try:
-                        from mutagen import File
-
-                        audio_info = File(tmp.name)
-                        total_duration = audio_info.info.length
-                    except Exception:
-                        total_duration = len(words) * 0.4
-
-                    audio_device = os.environ.get("AUDIODEV") or "default"
-                    wav_path = f"{tmp.name}.wav"
-                    subprocess.run(
-                        [
-                            "ffmpeg", "-y", "-i", tmp.name,
-                            "-f", "wav", "-acodec", "pcm_s16le",
-                            "-ac", "2", "-ar", "48000", wav_path,
-                        ],
-                        capture_output=True,
-                        timeout=30,
-                    )
-                    logger.debug("TTS playing %s on device %s", wav_path, audio_device)
-                    audio_proc = subprocess.Popen(
-                        ["aplay", "-D", audio_device, wav_path],
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                    )
-
-                    # Track word timing while audio plays
-                    start_time = time.time()
-                    word_idx = 0
-                    word_duration = total_duration / len(words) if words else 0
-                    timeout = total_duration + 15
-
-                    while audio_proc.poll() is None:
-                        elapsed = time.time() - start_time
-
-                        if elapsed > timeout:
-                            logger.warning("TTS aplay timed out after %.1fs (expected %.1fs), killing", elapsed, total_duration)
-                            audio_proc.kill()
-                            audio_proc.wait()
-                            break
-
-                        if word_queue and words:
-                            expected_word = (
-                                int(elapsed / word_duration) if word_duration > 0 else 0
-                            )
-                            while word_idx <= expected_word and word_idx < len(words):
-                                asyncio.run_coroutine_threadsafe(
-                                    word_queue.put((word_idx, words[word_idx])), loop
-                                )
-                                word_idx += 1
-
-                        time.sleep(0.025)
-
-                    # Signal remaining words
-                    if word_queue and words:
-                        while word_idx < len(words):
-                            asyncio.run_coroutine_threadsafe(
-                                word_queue.put((word_idx, words[word_idx])), loop
-                            )
-                            word_idx += 1
-
-                    _, stderr = audio_proc.communicate(timeout=5)
-                    if stderr:
-                        stderr_text = stderr.decode("utf-8", errors="ignore").strip()
-                        if stderr_text and audio_proc.returncode != 0:
-                            logger.warning("TTS audio stderr: %s", stderr_text)
-                    os.unlink(tmp.name)
-                    try:
-                        os.unlink(wav_path)
-                    except OSError:
-                        pass
-
+                _play_file(tmp.name)
                 logger.debug("TTS completed with %s", model)
             except Exception as e:
                 logger.warning(f"LiteLLM TTS failed: {e}, falling back to pyttsx3")
@@ -1697,29 +1694,9 @@ async def speak(text, stop_event=asyncio.Event(), word_callback=None):
 
         def _speak_gtts():
             """Use gTTS with estimated word timing."""
-            mp3_fp = BytesIO()
-            tts = gTTS(text, lang="en")
-            tts.write_to_fp(mp3_fp)
-            try:
-                mixer.quit()  # Ensure clean state
-            except Exception:
-                pass
-            # Initialize mixer with explicit parameters to avoid SDL conflicts
-            mixer.init(frequency=44100, size=-16, channels=2, buffer=2048)
-            mp3_fp.seek(0)
-            mixer.music.load(mp3_fp, "mp3")
-            mixer.music.play()
-
-            # Simulate word timing (~150 WPM)
-            if word_queue and words:
-                for i, word in enumerate(words):
-                    duration = estimate_word_duration(word)
-                    asyncio.run_coroutine_threadsafe(word_queue.put((i, word)), loop)
-                    time.sleep(duration)
-
-            while mixer.music.get_busy():
-                time.sleep(0.1)
-            mixer.quit()
+            with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+                gTTS(text, lang="en").write_to_fp(tmp)
+            _play_file(tmp.name)
 
         def _speak():
             if speech_engine == "litellm" and litellm_tts_available():
