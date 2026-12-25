@@ -159,6 +159,9 @@ async def _get_memory_manager() -> MemoryManager:
 
 def _is_pool_error(error: Exception) -> bool:
     """Check if error is a database pool/connection error that warrants reconnection."""
+    # Only database errors: a tool's "Connection refused" must not re-run the whole request.
+    if not type(error).__module__.startswith("psycopg"):
+        return False
     error_str = str(error).lower()
     return any(
         pattern in error_str
@@ -180,6 +183,9 @@ def _is_chat_history_error(error: Exception) -> bool:
 
 async def _clear_thread_checkpoints(thread_id: str) -> None:
     if not _connection_pool:
+        # In-memory mode: without this the thread stays broken until a restart.
+        if _checkpointer is not None:
+            await _checkpointer.adelete_thread(thread_id)
         return
     try:
         async with _connection_pool.connection() as conn:
@@ -262,8 +268,8 @@ async def action_router(
                 await _clear_thread_checkpoints(thread_id)
                 continue
 
-            # Return friendly error message
-            return f"{e}"
+            # Return friendly error message (raw exception text is spoken aloud)
+            return "Sorry, something went wrong with that request. Please try again."
 
     return "I'm having trouble processing that request. Please try again."
 

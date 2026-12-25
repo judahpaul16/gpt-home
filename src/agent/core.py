@@ -8,7 +8,7 @@ logger = logging.getLogger("agent.core")
 from langchain_core.runnables import RunnableConfig
 from langchain_litellm import ChatLiteLLM
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-from langgraph.prebuilt import create_react_agent
+from langgraph.prebuilt import ToolNode, create_react_agent
 from langgraph.store.base import BaseStore
 from langgraph.store.postgres import AsyncPostgresStore
 from langmem import create_manage_memory_tool, create_search_memory_tool
@@ -19,6 +19,13 @@ from .config import is_local_model, ollama_api_base
 from .tool_select import select_tools
 
 LOCAL_HISTORY_MESSAGES = 6
+EMPTY_REPLY = "Sorry, I didn't get an answer for that. Please try again."
+
+
+def _tool_error_message(e: Exception) -> str:
+    # Send a failed device or service call back to the model as the tool's result, so it
+    # can tell the user, and the thread never keeps a tool call without a result.
+    return f"Error: the tool failed ({type(e).__name__}: {e}). Tell the user it didn't work."
 
 
 def _recent_messages(state) -> dict:
@@ -122,7 +129,7 @@ class GPTHomeAgent(BaseAgent):
             kwargs["pre_model_hook"] = _recent_messages
         return create_react_agent(
             self._llm,
-            tools=tools,
+            tools=ToolNode(tools, handle_tool_errors=_tool_error_message),
             prompt=self._build_system_prompt,
             checkpointer=self.checkpointer,
             store=self.store,
@@ -137,7 +144,11 @@ class GPTHomeAgent(BaseAgent):
 
     async def _run_direct(self, tool, text: str) -> str:
         arg = next(iter(tool.args), "command")
-        result = await tool.ainvoke({arg: text})
+        try:
+            result = await tool.ainvoke({arg: text})
+        except Exception:
+            logger.exception("Direct tool %s failed", tool.name)
+            return f"Sorry, {tool.name.replace('_tool', '')} isn't responding right now."
         return result if isinstance(result, str) else str(result)
 
     def _agent_for(self, text: str):
@@ -245,7 +256,7 @@ Be concise but helpful in your responses as they will be spoken aloud."""
         )
 
         if result and result.get("messages"):
-            return result["messages"][-1].content
+            return result["messages"][-1].content or EMPTY_REPLY
 
         return "I'm sorry, I couldn't process that request."
 
