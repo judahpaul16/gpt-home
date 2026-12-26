@@ -1,0 +1,33 @@
+name: Agent fault sweep
+
+# Offline: AgentProbe stands in for every model and tool, so no key, device or network is
+# used. Kept apart from CI/CD so the test tool never runs with that workflow's write token.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: |
+          pip install -r requirements-test.txt
+          # AgentProbe's core package has no dependencies: install that one pinned wheel only.
+          echo "agentprobe-toolkit==1.11.0 --hash=sha256:b0a09dc4310c2989408257b7115838f07547ac42f17cc8f12b0430fe28bcbec0" > "$RUNNER_TEMP/agentprobe.txt"
+          pip install --no-deps --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/agentprobe.txt"
+      - name: Sweep
+        run: python tests/agentprobe_sweep.py
